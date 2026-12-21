@@ -1,4 +1,5 @@
 import { solanaRpc } from "@/lib/solana";
+import { getMarketSnapshot } from "@/lib/market";
 
 type ParsedAccountInfo = {
   value: {
@@ -93,7 +94,7 @@ function safeNumber(value: string): number {
 }
 
 export async function investigateToken(mint: string) {
-  const [mintAccount, supply] = await Promise.all([
+  const [mintAccount, supply, market] = await Promise.all([
     solanaRpc<ParsedAccountInfo>("getAccountInfo", [
       mint,
       { encoding: "jsonParsed", commitment: "confirmed" },
@@ -102,6 +103,7 @@ export async function investigateToken(mint: string) {
       "getTokenSupply",
       [mint, { commitment: "confirmed" }],
     ),
+    getMarketSnapshot(mint),
   ]);
 
   if (!mintAccount.value) return null;
@@ -206,6 +208,23 @@ export async function investigateToken(mint: string) {
 
   const buyers = [...buyerMap.values()].sort((a, b) => a.slot - b.slot).slice(0, 20);
   const feePayer = creationTransaction?.transaction?.message?.accountKeys?.find((key) => key.signer)?.pubkey ?? null;
+  const liquidityToMarketCap = market.liquidityUsd && market.marketCapUsd
+    ? Number((market.liquidityUsd / market.marketCapUsd * 100).toFixed(2))
+    : null;
+  const analystSummary = [
+    market.available && market.liquidityUsd !== null && market.marketCapUsd !== null
+      ? `Indexed market data shows $${Math.round(market.liquidityUsd).toLocaleString()} liquidity against a $${Math.round(market.marketCapUsd).toLocaleString()} market cap (${liquidityToMarketCap}% liquidity-to-market-cap).`
+      : "Market structure is unavailable until an indexed DEX pair is found.",
+    market.available && market.buys24h !== null && market.sells24h !== null
+      ? `The leading pair reports ${market.buys24h.toLocaleString()} buys and ${market.sells24h.toLocaleString()} sells over 24 hours; this is pair activity, not a unique-wallet count.`
+      : "Unique buyer counts and wallet-level flow classification require indexed transaction data.",
+    buyers.length
+      ? `${buyers.length} earliest observable positive token-balance changes were found in the bounded mint scan.`
+      : "No buyer activity was verified in the bounded scan.",
+    holderOwners.length
+      ? "Holder ownership was resolved for the returned largest token accounts. Pool and program classification still requires provider labels."
+      : "Holder ownership and concentration are unavailable for this request; no concentration claim is made.",
+  ];
 
   return {
     mint,
@@ -239,6 +258,15 @@ export async function investigateToken(mint: string) {
       buyers,
       scannedTransactions: transactionCandidates.length,
       note: buyers.length ? "Earliest observable positive token-balance changes in bounded mint history; AMM and program accounts may require provider labels for classification." : "No observable buyer balance changes found in the scanned history.",
+    },
+    market,
+    analyst: {
+      title: "Evidence-backed token intelligence",
+      summary: analystSummary,
+      limitations: [
+        "This report does not infer insider relationships from timing alone.",
+        "USD flow, realized PnL, unique-wallet counts, and funding graphs require indexed wallet and swap history.",
+      ],
     },
   };
 }
